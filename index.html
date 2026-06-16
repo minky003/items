@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>보물 찾기 탐험대</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- MediaPipe Hands & Camera API -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <style>
+        body { 
+            background: #f0f9ff; 
+            touch-action: none; 
+            overflow: hidden; 
+            font-family: 'Pretendard', sans-serif; 
+        }
+        .room-area {
+            position: relative;
+            width: 100%;
+            height: 480px;
+            background: #fffdf0;
+            border: 8px solid #d4a373;
+            border-radius: 2rem;
+            margin: 10px 0;
+            overflow: hidden;
+            box-shadow: inset 0 0 25px rgba(0,0,0,0.15);
+        }
+        #webcam {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1);
+            opacity: 0.18;
+            pointer-events: none;
+            z-index: 1;
+        }
+        .item {
+            position: absolute;
+            font-size: 3.5rem;
+            z-index: 10;
+            user-select: none;
+            transition: transform 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275), opacity 0.3s ease;
+            transform: translate(-50%, -50%) scale(1);
+        }
+        .found { 
+            opacity: 0.35; 
+            transform: translate(-50%, -50%) scale(0.8) rotate(-10deg); 
+            filter: grayscale(0.8);
+        }
+        .check-marker {
+            position: absolute;
+            font-size: 1.5rem;
+            background: #22c55e;
+            color: white;
+            border-radius: 9999px;
+            width: 28px;
+            height: 28px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: bold;
+            box-shadow: 0 2px 5px rgba(0,0,0,0.2);
+            z-index: 15;
+            transform: translate(15px, -35px);
+        }
+        #cursor {
+            position: absolute;
+            width: 28px;
+            height: 28px;
+            background: rgba(239, 68, 68, 0.85);
+            border: 3px solid #ffffff;
+            border-radius: 50%;
+            z-index: 100;
+            pointer-events: none;
+            box-shadow: 0 0 12px rgba(239, 68, 68, 0.8);
+            transform: translate(-50%, -50%);
+            transition: width 0.1s ease, height 0.1s ease, background-color 0.1s ease;
+        }
+        #cursor.cursor-locked {
+            width: 45px;
+            height: 45px;
+            background: rgba(34, 197, 94, 0.9);
+            box-shadow: 0 0 20px rgba(34, 197, 94, 0.9);
+        }
+    </style>
+</head>
+<body class="flex flex-col items-center p-4 h-screen">
+
+    <header class="w-full max-w-2xl bg-white p-4 rounded-2xl shadow-lg border-2 border-blue-200 flex justify-between items-center mb-2">
+        <div class="text-blue-800 font-bold text-lg">점수: <span id="score" class="text-3xl font-black text-blue-600">0</span></div>
+        <div id="targetDisplay" class="font-bold text-lg text-blue-900">목표: <span id="targetName" class="text-blue-600 text-2xl font-black">준비 중...</span></div>
+    </header>
+
+    <div class="room-area w-full max-w-2xl" id="room">
+        <video id="webcam" playsinline></video>
+        <div id="cursor"></div>
+    </div>
+
+    <div class="w-full max-w-2xl bg-white p-4 rounded-2xl border-4 border-blue-200 flex items-center gap-4 shadow-md">
+        <div class="text-5xl">🐢</div>
+        <div class="flex-1">
+            <p id="turtle-msg" class="text-blue-950 font-bold text-lg">"안녕! 위 목표 글자를 읽고, 화면 속 보물을 손으로 꼭 짚어봐!"</p>
+            <button id="helpBtn" class="mt-2 px-5 py-1.5 bg-gradient-to-r from-blue-500 to-indigo-600 text-white rounded-xl font-bold hover:scale-105 transition shadow-sm">💡 힌트 물어보기</button>
+        </div>
+    </div>
+
+    <script>
+        const room = document.getElementById('room');
+        const video = document.getElementById('webcam');
+        const cursor = document.getElementById('cursor');
+        const targetNameDisplay = document.getElementById('targetName');
+        const scoreDisplay = document.getElementById('score');
+        const turtleMsg = document.getElementById('turtle-msg');
+        
+        let score = 0;
+        let targets = []; 
+        let activeItemsInRoom = []; 
+
+        const allItems = [
+            { icon: '🧱', name: '블록', hint: '네모나고 알록달록하며 높게 쌓을 수 있어!' },
+            { icon: '✏️', name: '연필', hint: '글씨를 쓸 때 사용하는 뾰족하고 길쭉한 도구야.' },
+            { icon: '🍎', name: '사과', hint: '빨갛고 달콤하며 아삭아삭 씹히는 맛있는 과일이야.' },
+            { icon: '🚗', name: '자동차', hint: '바퀴가 4개 달려있고 붕붕 도로를 달리는 놀잇감이야.' },
+            { icon: '🧸', name: '인형', hint: '포근하고 부드러운 털이 있어서 품에 꼭 안아줄 수 있는 장난감친구야.' },
+            { icon: '👟', name: '신발', hint: '밖으로 산책을 가거나 뛰어놀 때 발에 신는 거야.' },
+            { icon: '⚽', name: '공', hint: '둥근 모양이라 발로 뻥 차거나 데굴데굴 굴릴 수 있어.' },
+            { icon: '📖', name: '책', hint: '알록달록 그림과 재미있는 이야기가 가득 담겨있는 종이 묶음이야.' },
+            { icon: '🤖', name: '로봇', hint: '멋진 소리가 나고 단단한 관절을 움직이는 철이 친구야.' },
+            { icon: '🍌', name: '바나나', hint: '껍질을 까면 하얗고 부드러운 노란색 길쭉이 과일이야.' },
+            { icon: '🦁', name: '사자', hint: '동물의 왕이라 불리고 멋진 갈기를 가진 어흥 친구야.' },
+            { icon: '🍇', name: '포도', hint: '보라색 알갱이가 송이송이 모여있는 달콤한 과일이야.' },
+            { icon: '🍦', name: '아이스크림', hint: '차갑고 아주 달콤해서 입안에 넣으면 사르르 녹아.' },
+            { icon: '🎈', name: '풍선', hint: '하늘하늘 가볍고 바람을 불어넣으면 크게 부풀어 오르는 풍선이야.' },
+            { icon: '✈️', name: '비행기', hint: '하늘 높이 구름을 뚫고 쌩쌩 날아다니는 커다란 장난감이야.' }
+        ];
+
+        const hands = new Hands({locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`});
+        hands.setOptions({ 
+            maxNumHands: 1, 
+            modelComplexity: 1, 
+            minDetectionConfidence: 0.75, 
+            minTrackingConfidence: 0.75 
+        });
+        
+        hands.onResults((results) => {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                const landmark = results.multiHandLandmarks[0][8]; 
+                const roomRect = room.getBoundingClientRect();
+                const x = (1 - landmark.x) * roomRect.width;
+                const y = landmark.y * roomRect.height;
+                
+                cursor.style.left = `${x}px`;
+                cursor.style.top = `${y}px`;
+                cursor.style.display = 'block';
+                
+                checkCollision(x, y);
+            } else {
+                cursor.classList.remove('cursor-locked');
+            }
+        });
+
+        new Camera(video, { onFrame: async () => await hands.send({image: video}), width: 640, height: 480 }).start();
+
+        function initStage() {
+            document.querySelectorAll('.item').forEach(el => el.remove());
+            document.querySelectorAll('.check-marker').forEach(el => el.remove());
+            cursor.classList.remove('cursor-locked');
+
+            let numTargets = 1;
+            if (score >= 7) numTargets = 3;
+            else if (score >= 4) numTargets = 2;
+
+            let pool = [...allItems].sort(() => Math.random() - 0.5).slice(0, 8);
+            targets = pool.slice(0, numTargets).map(t => ({...t, found: false}));
+
+            targetNameDisplay.innerText = targets.map(t => t.name).join(' & ');
+            
+            activeItemsInRoom = [];
+            const cols = 4;
+            const rows = 2;
+            const cellWidth = 100 / cols;
+            const cellHeight = 100 / rows;
+
+            pool.forEach((item, index) => {
+                const colIdx = index % cols;
+                const rowIdx = Math.floor(index / cols);
+
+                const el = document.createElement('div');
+                el.className = 'item';
+                el.innerText = item.icon;
+                
+                const leftPct = (colIdx * cellWidth) + (cellWidth / 2) + (Math.random() * 12 - 6);
+                const topPct = (rowIdx * cellHeight) + (cellHeight / 2) + (Math.random() * 10 - 5);
+                
+                el.style.left = `${leftPct}%`;
+                el.style.top = `${topPct}%`;
+                room.appendChild(el);
+
+                const isTarget = targets.find(t => t.name === item.name);
+                activeItemsInRoom.push({
+                    name: item.name,
+                    icon: item.icon,
+                    el: el,
+                    isTarget: !!isTarget,
+                    targetRef: isTarget || null
+                });
+            });
+        }
+
+        function checkCollision(cx, cy) {
+            let isAnyLocked = false;
+            activeItemsInRoom.forEach(item => {
+                if (!item.isTarget || item.targetRef.found) return;
+
+                const r = item.el.getBoundingClientRect();
+                const rr = room.getBoundingClientRect();
+                const tx = r.left - rr.left + (r.width / 2);
+                const ty = r.top - rr.top + (r.height / 2);
+                const distance = Math.hypot(cx - tx, cy - ty);
+
+                if (distance < 42) {
+                    isAnyLocked = true;
+                    item.targetRef.found = true;
+                    item.el.classList.add('found');
+                    
+                    const marker = document.createElement('div');
+                    marker.className = 'check-marker';
+                    marker.innerText = '✓';
+                    item.el.appendChild(marker);
+
+                    if (targets.every(tg => tg.found)) {
+                        score += 1;
+                        scoreDisplay.innerText = score;
+                        turtleMsg.innerText = `대단해! 보물을 모두 완벽하게 찾았어! 다음 방으로 가자!`;
+                        setTimeout(initStage, 1400);
+                    } else {
+                        turtleMsg.innerText = `하나 찾았다! 이제 남은 목표 보물도 찾아봐!`;
+                    }
+                }
+            });
+
+            if (isAnyLocked) cursor.classList.add('cursor-locked');
+            else cursor.classList.remove('cursor-locked');
+        }
+
+        document.getElementById('helpBtn').onclick = () => {
+            const unfound = targets.find(t => !t.found);
+            if (unfound) {
+                // 시각적 강조 효과 없이 힌트 텍스트만 업데이트
+                turtleMsg.innerText = `💡 거북이 힌트: "${unfound.hint}"`;
+            }
+        };
+
+        initStage();
+    </script>
+</body>
+</html>
